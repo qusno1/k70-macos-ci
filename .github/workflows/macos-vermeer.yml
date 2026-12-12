@@ -10,7 +10,8 @@ on:
     inputs:
       core_ref:
         description: UniXNU core commit (empty = main)
-        default: "95ad78129203442c3c14c02336303adbddf8d0a3"
+        # 95ad781 predates profiles/os/macos-27.3-26C5035r, so --os macos-27 is unknown there.
+        default: "7b1237932be1c66c85b39ddb702e1473deb1cc3b"
       device_ref:
         description: UniXNU-vermeer ref
         default: "main"
