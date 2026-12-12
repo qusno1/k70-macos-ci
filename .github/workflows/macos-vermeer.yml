@@ -65,9 +65,33 @@ jobs:
         run: |
           # blacktop/tap/ipsw is not optional: the OS member of this IPSW is AEA-encrypted
           # (141-22233-021.dmg.aea) and the tool needs it to fetch the AEA key.
-          brew install cmake ninja unifdef llvm mtools dtc blacktop/tap/ipsw
+          brew install cmake ninja unifdef llvm lld mtools dtc blacktop/tap/ipsw
           ipsw version
           echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+
+      - name: Ensure the ELF linker and the panic-screen headers
+        # patch-xnu-entry-probe.py links its bare-metal snippets with an ELF ld.lld
+        # (aarch64-none-elf); Homebrew's LLVM 23 keg no longer carries ld.lld, the separate
+        # lld formula does. The panic screen also reads Mu-Silicium's Font.h, which lives in
+        # the UEFI tree this job does not otherwise need.
+        run: |
+          set -euo pipefail
+          ls -l /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/llvm/bin/ld.lld 2>/dev/null || true
+          mkdir -p /opt/homebrew/opt/llvm/bin
+          if [ ! -x /opt/homebrew/opt/llvm/bin/ld.lld ]; then
+            ln -sf /opt/homebrew/opt/lld/bin/ld.lld /opt/homebrew/opt/llvm/bin/ld.lld
+          fi
+          /opt/homebrew/opt/llvm/bin/ld.lld --version
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p k70
+          cd k70
+          if ! git clone --depth 1 --filter=blob:none --sparse -b sheng https://github.com/UniXNU/uefi-sheng 2>/dev/null; then
+            rm -rf uefi-sheng
+            git clone --depth 1 --filter=blob:none --sparse https://github.com/UniXNU/uefi-sheng
+          fi
+          cd uefi-sheng
+          git sparse-checkout set --no-cone 'Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib'
+          ls Silicon/Silicium/SiliciumPkg/Library/FrameBufferSerialPortLib/Font.h
 
       - name: Clone UniXNU core
         run: |
@@ -134,6 +158,8 @@ jobs:
           shasum -a 256 "$OUT/runtime/data.dbr"
 
       - name: Build macOS kernel and payload
+        env:
+          UNIXNU_UEFI: ${{ github.workspace }}/k70/uefi-sheng
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/k70/UniXNU"
