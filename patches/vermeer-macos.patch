@@ -1,8 +1,8 @@
 diff --git a/board.toml b/board.toml
-index ba43556..cab8b17 100644
+index ba43556..6e00207 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -294,3 +294,69 @@ unixnu = "../UniXNU"
+@@ -294,3 +294,76 @@ unixnu = "../UniXNU"
  
  [package.defconfig]
  "ipados-27.0.1-24A446" = "vermeer_defconfig"
@@ -30,6 +30,13 @@ index ba43556..cab8b17 100644
 +["os_overrides"."macos-27.3-26C5035r"."payload"]
 +"size_mib" = 224
 +"timeout" = 1
++# The kernel panic screen does not fit this build: with the entry caves at their fixed
++# offsets the padding after them ends at PANIC_CAVE_END, which leaves 0xa30 bytes, and the
++# screen compiles to 0xa37 with this kernel's symbols (the reference board's 0xa2f fits).
++# The patch step refuses rather than truncate, so the first payload boots without it and
++# DarwinBoot's own panic screen stays the on-screen evidence. Turning it back on needs a
++# screen at least 8 bytes smaller or a later PANIC_CAVE_END, not a bigger payload.
++"panic_screen" = false
 +"root_policies" = "{tree}/build/sheng-source-storage/root-policies.bin"
 +# No -v and no serial=3: this board has no serial port and no kernel display driver yet, so
 +# the only on-screen evidence for the first boots is DarwinBoot's panic screen (GOP).
