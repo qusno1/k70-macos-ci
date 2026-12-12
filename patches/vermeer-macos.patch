@@ -1,8 +1,8 @@
 diff --git a/board.toml b/board.toml
-index ba43556..bd24375 100644
+index ba43556..36d6620 100644
 --- a/board.toml
 +++ b/board.toml
-@@ -294,3 +294,62 @@ unixnu = "../UniXNU"
+@@ -294,3 +294,69 @@ unixnu = "../UniXNU"
  
  [package.defconfig]
  "ipados-27.0.1-24A446" = "vermeer_defconfig"
@@ -44,6 +44,9 @@ index ba43556..bd24375 100644
 +"confirm_args" = ["data-reset=1"]
 +
 +["os_overrides"."macos-27.3-26C5035r"."payload"."adt"]
++# The Data seed is packed in the payload and becomes the persistent Data store.
++"packed_data_ramdisk" = true
++"persistent_data" = true
 +# T6050, the chip of Mac17,11 (profile chip_id 24656).
 +"chip_id" = "6050"
 +# The DTS declares one contiguous 2 GiB range (0x80000000), so the bootstrap window must fit
@@ -51,6 +54,10 @@ index ba43556..bd24375 100644
 +"owned_memory_size" = "0x10000000"
 +
 +["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
++"tool" = "scripts/build-boot-runtime.py"
++# Overrides replace the board list, and the board has none for macOS: the three signed
++# caches the runtime copies next to the kernel.
++"trust_components" = ["StaticTrustCache", "Cryptex1,SystemTrustCache", "Cryptex1,AppTrustCache"]
 +# No Adreno inputs for this board yet, so the Metal addon would pull the OS/SystemOS/App
 +# images (tens of GiB) into every build for nothing. Turn it off until the GPU stage.
 +"gpu_addon" = false
