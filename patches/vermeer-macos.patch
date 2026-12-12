@@ -107,3 +107,34 @@ index 0000000..498f8a3
 +# CONFIG_XNU_NATIVE_ADRENO is not set
 +# The board's ZAP firmware, GMU votes and GPU SMMU windows are not imported yet, so the kernel
 +# must not reference Adreno740/AdrenoMetal. Software framebuffer carries the first boots.
+diff --git a/patches/xnu/series b/patches/xnu/series
+index 548bd1e..7a87d70 100644
+--- a/patches/xnu/series
++++ b/patches/xnu/series
+@@ -4,3 +4,4 @@ vermeer-framebuffer-console.patch
+ vermeer-mountroot-diagnostic.patch
+ vermeer-source-storage.patch
+ vermeer-jetsam-thread-wake-guard.patch
++vermeer-platform-sleep-hook.patch
+diff --git a/patches/xnu/vermeer-platform-sleep-hook.patch b/patches/xnu/vermeer-platform-sleep-hook.patch
+new file mode 100644
+index 0000000..72c2fbd
+--- /dev/null
++++ b/patches/xnu/vermeer-platform-sleep-hook.patch
+@@ -0,0 +1,16 @@
++--- a/osfmk/arm64/cpu.c
+++++ b/osfmk/arm64/cpu.c
++@@ -1019,6 +1019,13 @@
++ 	return getCpuDatap()->cpu_cluster_id;
++ }
++ 
+++/*
+++ * Board platform-sleep hook. ArmCpu stores its implementation here when the board
+++ * enables platform sleep (boot-arg platform-sleep=1); a board that does not leaves
+++ * the null default, so ml_arm_sleep keeps its own path.
+++ */
+++void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
+++
++ __attribute__((noreturn))
++ void
++ ml_arm_sleep(void)
