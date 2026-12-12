@@ -1,0 +1,102 @@
+diff --git a/board.toml b/board.toml
+index ba43556..bd24375 100644
+--- a/board.toml
++++ b/board.toml
+@@ -294,3 +294,62 @@ unixnu = "../UniXNU"
+ 
+ [package.defconfig]
+ "ipados-27.0.1-24A446" = "vermeer_defconfig"
++"macos-27.3-26C5035r" = "vermeer_macos_defconfig"
++
++# ---------------------------------------------------------------------------
++# macOS 27.3 (26C5035r) — Mac17,11 userspace on the same arm64e kernel.
++# Everything board-specific here is derived from the iPadOS 27 values above; the
++# differences are the macOS kernel fragments, the owner Data volume and the
++# Mac17,11 identity the profile pins.
++# ---------------------------------------------------------------------------
++["os_overrides"."macos-27.3-26C5035r"]
++# payload.skip_setup_tool is iPadOS-only; the macOS seed tool replaces it.
++"remove" = ["payload.skip_setup_tool"]
++
++["os_overrides"."macos-27.3-26C5035r"."kernel"]
++"defconfig" = "vermeer_macos_defconfig"
++"config_fragments" = ["arch:configs/common.config", "os:configs/macos.config"]
++# Arrays replace the board list, so the complete set is repeated here.
++"archives" = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "component:AppleKeyStoreState", "component:SoftwareAES", "build-software-aes-bindings.py", "component:ShengUfs", "component:RamBlock", "build-fileset-release-reference.py --tree . --lto"]
++
++["os_overrides"."macos-27.3-26C5035r"."components"]
++"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer", "AppleKeyStoreState", "SoftwareAES", "ShengUfs", "RamBlock"]
++
++["os_overrides"."macos-27.3-26C5035r"."payload"]
++"size_mib" = 224
++"timeout" = 1
++"root_policies" = "{tree}/build/sheng-source-storage/root-policies.bin"
++# No -v and no serial=3: this board has no serial port and no kernel display driver yet, so
++# the only on-screen evidence for the first boots is DarwinBoot's panic screen (GOP).
++# The legacy display archive (build-gop-legacy-display-27.py) lives in UniXNU-sheng and is
++# not part of this board; vc-text and the offline-legacy-* arguments come back with it.
++"kernel_args" = ["debug=0x14e", "kt_fixed_zones=120", "-no_slto_panic", "use_contiguous_hint=0", "native-source-storage=1", "native-ufs-root=1", "vermeer-root-partition=unixnu", "aks=1", "offline-hid-input=1", "offline-hid-home=1", "buttons=1", "keyboard=1", "log=1", "smp=1", "armcpu-spi-ipi=1", "armcpu-self-ipi=1", "data-persist=2", "backlight=1", "cpufreq=4", "no-lc=1", "usb=1", "apfs-boot-shim=1", "timebase-hz=24000000", "uefi-watchdog=1", "ci-mps=0"]
++
++["os_overrides"."macos-27.3-26C5035r"."payload"."install"]
++"title" = "Initialize macOS Data and boot"
++"confirm" = "Erase macOS Data and initialize it from this installation seed?"
++"confirm_titles" = ["Initialize Data and boot"]
++"confirm_args" = ["data-reset=1"]
++
++["os_overrides"."macos-27.3-26C5035r"."payload"."adt"]
++# T6050, the chip of Mac17,11 (profile chip_id 24656).
++"chip_id" = "6050"
++# The DTS declares one contiguous 2 GiB range (0x80000000), so the bootstrap window must fit
++# inside it. Raise this only together with a wider memory node that still describes one range.
++"owned_memory_size" = "0x10000000"
++
++["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
++# No Adreno inputs for this board yet, so the Metal addon would pull the OS/SystemOS/App
++# images (tens of GiB) into every build for nothing. Turn it off until the GPU stage.
++"gpu_addon" = false
++"target" = "macos27"
++"build" = "26C5035r"
++"data_seed_tool" = "scripts/make-macos-data-seed.py"
++# 432.4 GiB userdata: 16.4 GiB root image + 200 GiB Data leaves room for the log reserve.
++"data_gib" = 200
++"skip_setup" = false
++"boot_shims" = true
++
++["os_overrides"."macos-27.3-26C5035r"."bootimg"]
++"template" = false
++"max_image_bytes" = 202375168
+diff --git a/configs/vermeer_macos_defconfig b/configs/vermeer_macos_defconfig
+new file mode 100644
+index 0000000..498f8a3
+--- /dev/null
++++ b/configs/vermeer_macos_defconfig
+@@ -0,0 +1,29 @@
++# Redmi K70 (vermeer) kernel configuration for macOS 27.3 (26C5035r).
++# Base is vermeer_defconfig (iPadOS 27, arm64e, source storage). The macOS-only switches add
++# the owner Data volume, the cryptex union and the boot manifest that macOS userspace needs.
++CONFIG_XNU_BUILD_ARCHIVES=y
++CONFIG_XNU_CRYPTO_BOOTSTRAP="source"
++CONFIG_XNU_DT_PANIC_REGION=y
++CONFIG_XNU_ARMVIRT_PLATFORM=n
++CONFIG_XNU_EXTRA_LD_ARCHIVES="-Wl,-force_load,{tree}/build/sheng-source-storage/libShengSourceStorage.a"
++CONFIG_XNU_KERNEL_CHAINED_FIXUPS=y
++CONFIG_XNU_SOURCE_STORAGE=y
++CONFIG_XNU_SOURCE_STORAGE_TABLES="userdata"
++CONFIG_XNU_OWNER_ROOT_AUDIT=y
++CONFIG_XNU_OWNER_ROOT_TRUST=y
++# --- macOS only ---------------------------------------------------------------
++# The Data seed travels in the payload and is mounted as a RAM block.
++CONFIG_XNU_NATIVE_RAM_BLOCK=y
++CONFIG_XNU_OWNER_CACHE_MOUNT=y
++CONFIG_XNU_OWNER_CACHE_STARTUP=y
++CONFIG_XNU_OWNER_BOOT_MANIFEST=y
++CONFIG_XNU_OWNER_DATA_MOUNT=y
++CONFIG_XNU_OWNER_UNION_SYSTEMOS=y
++# Must equal the UUID written into runtime/data.dbr by make-macos-data-seed.py --volume-uuid.
++CONFIG_XNU_OWNER_DATA_VOLUME_UUID="7B21F4C8-3E6A-4D95-8B07-2C4A9D1E6F53"
++# The legacy display path (vc-text=1) needs build-gop-legacy-display-27.py, which lives in
++# UniXNU-sheng; it is enabled once the n11 panel integration is imported.
++# CONFIG_XNU_NATIVE_LEGACY_DISPLAY is not set
++# CONFIG_XNU_NATIVE_ADRENO is not set
++# The board's ZAP firmware, GMU votes and GPU SMMU windows are not imported yet, so the kernel
++# must not reference Adreno740/AdrenoMetal. Software framebuffer carries the first boots.

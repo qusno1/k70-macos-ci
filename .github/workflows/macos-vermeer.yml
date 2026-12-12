@@ -1,0 +1,169 @@
+name: macOS 27 build (Redmi K70 vermeer)
+
+# Runs the macOS-only half of the port on a GitHub macOS runner:
+#   IPSW members -> Data seed -> macOS kernel collection + ADT -> payload
+# Everything after that (package, UEFI firmware, userdata, boot image) is built on the
+# Linux side, so this job deliberately stops at payload.
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core commit (empty = main)
+        default: "95ad78129203442c3c14c02336303adbddf8d0a3"
+      device_ref:
+        description: UniXNU-vermeer ref
+        default: "main"
+      gib:
+        description: Data volume size in GiB
+        default: "200"
+      user_name:
+        description: macOS local admin short name
+        default: "admin"
+      user_password:
+        description: macOS local admin password (dev device only)
+        default: "unixnu"
+
+env:
+  # Platform seed for the ADT. Any fixed 64-bit value seeds IOPlatformUUID; it is a
+  # development identity for this board, not an Apple value.
+  UNIXNU_UNIQUE_CHIP_ID: "3f2a91c4d5e60718"
+  DEV: vermeer
+
+jobs:
+  macos:
+    runs-on: macos-26
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk and tool check
+        run: |
+          df -h /
+          xcodebuild -version
+          python3 --version
+          sw_vers
+
+      - name: Free disk space
+        # The OS member of this IPSW alone is 10.8 GiB and is downloaded whole; the runner image
+        # carries one full Xcode per version, so drop every version but 26.x and the simulator
+        # runtimes before the build starts.
+        run: |
+          for a in /Applications/Xcode_*.app; do
+            [ -e "$a" ] || continue
+            case "$(basename "$a")" in
+              Xcode_26*) echo "keep $a" ;;
+              *) echo "remove $a"; sudo rm -rf "$a" ;;
+            esac
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
+          rm -rf ~/Library/Developer/Xcode/DerivedData ~/Library/Developer/CoreSimulator/Caches/* 2>/dev/null || true
+          df -h /
+
+      - name: Install build tools
+        run: |
+          brew install cmake ninja unifdef llvm mtools dtc
+          echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
+
+      - name: Clone UniXNU core
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/k70"
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --filter=blob:none https://github.com/UniXNU/UniXNU
+          cd UniXNU
+          if [ -n "${{ inputs.core_ref }}" ]; then
+            git fetch --depth 1 origin "${{ inputs.core_ref }}"
+            git checkout --detach FETCH_HEAD
+          fi
+          git log --oneline -1
+
+      - name: Clone device repository and apply the macOS patch
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --filter=blob:none --branch "${{ inputs.device_ref }}" https://github.com/qusno1/UniXNU-vermeer device-vermeer
+          cd device-vermeer
+          git apply --verbose "$GITHUB_WORKSPACE/patches/vermeer-macos.patch"
+          git --no-pager diff --stat
+          ls configs/
+
+      - name: Import the macOS root policies
+        # The signed root manifests of this build are the same for every device; they live in the
+        # reference board's repository and are copied in rather than patched as binaries.
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/UniXNU/UniXNU-sheng sheng
+          cd sheng
+          git sparse-checkout set --no-cone 'scripts/policies/macos-27.3-26C5035r'
+          mkdir -p ../device-vermeer/scripts/policies
+          cp -R scripts/policies/macos-27.3-26C5035r ../device-vermeer/scripts/policies/
+          find ../device-vermeer/scripts/policies/macos-27.3-26C5035r -type f | wc -l
+
+      - name: Resolve configuration
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70/UniXNU"
+          ./unixnu defconfig vermeer_macos_defconfig --os macos-27 -D ../device-vermeer
+          ./unixnu fetch --os macos-27
+          ./unixnu status --os macos-27
+          ./unixnu ipsw info --os macos-27
+
+      - name: Create the first-install Data seed
+        run: |
+          set -uo pipefail
+          cd "$GITHUB_WORKSPACE/k70/UniXNU"
+          OUT=out/vermeer/macos-27.3-26C5035r/vermeer_macos
+          # The tool prints the exact seed command (OS image path, output path, size) and stops.
+          ./unixnu build kernel payload --os macos-27 2>&1 | tee /tmp/seed-hint.log || true
+          CMD=$(grep -m1 -o 'sudo python3 .*make-macos-data-seed\.py.*' /tmp/seed-hint.log || true)
+          if [ -z "$CMD" ]; then
+            echo "::error::the build did not print a seed command; see /tmp/seed-hint.log"
+            tail -40 /tmp/seed-hint.log
+            exit 1
+          fi
+          echo "seed command: $CMD"
+          # Root is required: the seed keeps the Data template's owners (root, _windowserver).
+          eval "$CMD --skip-setup --user ${{ inputs.user_name }}:${{ inputs.user_password }} --real-name Admin"
+          ls -l "$OUT/runtime/data.dbr"
+          shasum -a 256 "$OUT/runtime/data.dbr"
+
+      - name: Build macOS kernel and payload
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70/UniXNU"
+          OUT=out/vermeer/macos-27.3-26C5035r/vermeer_macos
+          ./unixnu build kernel payload --os macos-27 --data-ramdisk "$OUT/runtime/data.dbr" 2>&1 | tee /tmp/kernel.log
+          ls -l "$OUT/kernel" "$OUT/payload"
+
+      - name: Collect evidence
+        if: always()
+        run: |
+          cd "$GITHUB_WORKSPACE/k70/UniXNU" || exit 0
+          OUT=out/vermeer/macos-27.3-26C5035r/vermeer_macos
+          mkdir -p /tmp/report
+          cp /tmp/seed-hint.log /tmp/report/ 2>/dev/null || true
+          cp /tmp/kernel.log /tmp/report/ 2>/dev/null || true
+          [ -d "$OUT/kernel" ] && cp "$OUT/kernel"/*.json /tmp/report/ 2>/dev/null || true
+          [ -f "$OUT/payload/payload.json" ] && cp "$OUT/payload/payload.json" /tmp/report/ || true
+          [ -d "$OUT/logs" ] && cp -R "$OUT/logs" /tmp/report/ || true
+          df -h /
+
+      - name: Upload build report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vermeer-macos-report
+          path: /tmp/report
+          if-no-files-found: warn
+
+      - name: Upload kernel, seed and payload
+        uses: actions/upload-artifact@v4
+        with:
+          name: vermeer-macos-out
+          path: |
+            k70/UniXNU/out/vermeer/macos-27.3-26C5035r/vermeer_macos/kernel
+            k70/UniXNU/out/vermeer/macos-27.3-26C5035r/vermeer_macos/runtime
+            k70/UniXNU/out/vermeer/macos-27.3-26C5035r/vermeer_macos/payload
+          if-no-files-found: error

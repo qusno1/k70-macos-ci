@@ -1,0 +1,83 @@
+# K70 macOS 27 —— GitHub Actions 构建仓库
+
+这个目录就是要推到 GitHub 的**全部内容**（两个文件）。工作流在 `macos-26` runner 上完成"只有 macOS 能做"的工序：解 IPSW → 生成 Data seed → 编译 macOS 内核集合 + ADT → 组装 payload。剩下的 package / UEFI 固件 / userdata / boot.img 在本地 Linux 侧完成。
+
+```
+ci/
+├── .github/workflows/macos-vermeer.yml   # 工作流本体
+└── patches/vermeer-macos.patch           # 设备仓库的 macOS 配置补丁
+```
+
+---
+
+## 一、建仓库（3 分钟）
+
+1. GitHub 新建一个 **private 仓库**（public 也行，但构建日志会公开；private 的 macOS 额度是 200 分钟/月，public 免费无限）。
+   仓库名随意，例如 `k70-macos-ci`。
+2. 把本目录的两个文件按原路径推上去：
+
+```bash
+cd D:/macos27/ci
+git init && git add -A && git commit -m "K70 macOS 27 CI"
+git branch -M main
+git remote add origin https://github.com/<你的账号>/k70-macos-ci.git
+git push -u origin main
+```
+
+3. 仓库 → Settings → Actions → General → 确认 **Allow all actions** 已开。
+
+---
+
+## 二、跑工作流
+
+Actions → `macOS 27 build (Redmi K70 vermeer)` → Run workflow，参数保持默认即可：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `core_ref` | `95ad7812…` | UniXNU 核心版本（社区出图版本，固定住才可复现） |
+| `device_ref` | `main` | `qusno1/UniXNU-vermeer` 的分支 |
+| `gib` | `200` | Data 卷大小，对应 board.toml 的 `data_gib` |
+| `user_name` / `user_password` | `admin` / `unixnu` | 首次开机用的本地管理员（dev 设备，别用真实密码） |
+
+单次运行 60–150 分钟，主要花在 `fetch`（拉 XNU 等源码）和内核编译。
+
+**流程节点**（对应工作流的 step）：
+
+1. `Free disk space`：删掉 26 以外的 Xcode 和模拟器运行时。**这一步是必须的**——这个 IPSW 的 `OS` 成员是 10 880 MiB，而且只按整块下载（`141-22233-021.dmg.aea`），runner 初始可用空间不够。
+2. `Clone device repository and apply the macOS patch`：应用补丁（macOS defconfig + `board.toml` 覆盖表）。
+3. `Import the macOS root policies`：从 `UniXNU/UniXNU-sheng` 稀疏拉出 `scripts/policies/macos-27.3-26C5035r`（3 个窗口，9 个文件，52 KB）。这些是 Apple 签名的根清单，跟机型无关，所以直接复用而不是打进补丁。
+4. `Resolve configuration`：`defconfig` + `fetch` + `status` + `ipsw info`。`status` 里必须能看到 `profile os … macos-27.3-26C5035r`。
+5. `Create the first-install Data seed`：先跑一次 `build kernel payload`，工具会**主动停下并打印**形如
+   `sudo python3 <tree>/scripts/make-macos-data-seed.py <OS image> <seed> --gib 200` 的命令；工作流抓这一行，补上 `--skip-setup --user admin:unixnu` 后 `sudo` 执行。这一步需要 root，因为 seed 要保留 `/System/Library/Templates/Data` 的属主（root、`_windowserver`）。
+6. `Build macOS kernel and payload`：带 `--data-ramdisk` 重跑，内核会把 seed 的 Data 卷 UUID 写进 `.config` 并绑定编译。
+7. 上传两个 artifact：
+   - **`vermeer-macos-out`**（要用）：`kernel/kernel.macho`、`kernel/kernel.macho.adt`、`runtime/data.dbr`、`payload/payload.img`、`payload/payload.json`
+   - **`vermeer-macos-report`**（排错用）：seed 提示日志、内核编译日志、`kernel.macho.json`、`payload.json`、`out/.../logs/`
+
+> `gpu_addon` 在补丁里已设为 `false`：K70 还没有 ZAP 固件、GMU votes、GPU SMMU 窗口这些 Adreno 输入，开着会把 OS/SystemOS/App 三个镜像（约 30 GiB）全部拉下来，纯属浪费。等 GPU 阶段再打开。
+
+---
+
+## 三、失败时先看什么
+
+| 报错 | 原因 | 处理 |
+|---|---|---|
+| `No space left on device` | `OS` 成员 10.8 GiB 必须整块落盘，外加种子、XNU 源码树 | 先看 `Free disk space` 那步的 `df -h`；仍不够就换 `macos-26-xlarge`（付费计划），或把 `gib` 降到 60 只验证链路 |
+| `the build did not print a seed command` | 前面某步就失败了（多半是 `fetch`、组件解析或 OS 下载中断） | 看 `vermeer-macos-report` 里 `seed-hint.log` 末尾 40 行 |
+| `Root policy preflight failed` | 策略没导入或版本不对 | 确认 `Import the macOS root policies` 步骤拉到 9 个文件 |
+| `Data seed UUID differs from the compiled configuration` | 用了旧 seed 配新内核 | 删掉 artifact 里的 `data.dbr` 重跑（工作流每次干净，一般不会遇到） |
+| `kernelcache of this IPSW does not match the pin` | IPSW 被换过 | 别改 profile 的 `[ipsw] url`；`unixnu ipsw info --os macos-27` 核对 `27.3 (26C5035r)` |
+| `git apply` 失败 | `qusno1/UniXNU-vermeer` 主干变了 | 把 `device_ref` 钉到 `2b350fb0ed773978e59f5fceb595ca0edf93648a` |
+| `Unable to locate Xcode` / `xcrun: unable to find utility "clang"` | `Free disk space` 删掉了默认 Xcode | 在该步后加 `sudo xcode-select -s /Applications/Xcode_26.6.app`（按 `ls /Applications` 实际版本） |
+| 链接报 `_source_corecrypto14_original` | `CONFIG_XNU_CRYPTO_BOOTSTRAP` 被改成 `prelinked` | 保持 `"source"`，别动 |
+
+> 说明：`UNIXNU_UNIQUE_CHIP_ID` 在 workflow 里固定成 `3f2a91c4d5e60718`。它只用于生成 `IOPlatformUUID`（平台种子），是这块板子的开发身份，不是 Apple 的值，也不参与签名校验。想换就改 `env:` 那一行，但换完要重新生成 seed 与内核。
+
+---
+
+## 四、跑完之后我这边接着做
+
+1. `build package` + `build firmware`（EDK2，Linux 路径；`uefi-vermeer` 已在本地备好）
+2. `build userdata --os macos-27`（`udif.py` + `lzfse` 解 IPSW）
+3. `build payload`（用 CI 产出的 `data.dbr`）+ `bootimg`，控制在 193 MiB
+4. `fastboot boot` 首启，按 `vc-text=1` 看内核走到哪一步
