@@ -63,7 +63,10 @@ jobs:
 
       - name: Install build tools
         run: |
-          brew install cmake ninja unifdef llvm mtools dtc
+          # blacktop/tap/ipsw is not optional: the OS member of this IPSW is AEA-encrypted
+          # (141-22233-021.dmg.aea) and the tool needs it to fetch the AEA key.
+          brew install cmake ninja unifdef llvm mtools dtc blacktop/tap/ipsw
+          ipsw version
           echo "/opt/homebrew/opt/llvm/bin" >> "$GITHUB_PATH"
 
       - name: Clone UniXNU core
