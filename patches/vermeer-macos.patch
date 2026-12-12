@@ -1,5 +1,5 @@
 diff --git a/board.toml b/board.toml
-index ba43556..36d6620 100644
+index ba43556..cab8b17 100644
 --- a/board.toml
 +++ b/board.toml
 @@ -294,3 +294,69 @@ unixnu = "../UniXNU"
@@ -22,7 +22,7 @@ index ba43556..36d6620 100644
 +"defconfig" = "vermeer_macos_defconfig"
 +"config_fragments" = ["arch:configs/common.config", "os:configs/macos.config"]
 +# Arrays replace the board list, so the complete set is repeated here.
-+"archives" = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "component:AppleKeyStoreState", "component:SoftwareAES", "build-software-aes-bindings.py", "component:ShengUfs", "component:RamBlock", "build-fileset-release-reference.py --tree . --lto"]
++"archives" = ["build-corecrypto-14.py", "build-corecrypto-14.py --namespace", "component:ArmDTPlatform", "component:ArmCpu", "build-libpthread-kernel.py", "component:AppleKeyStoreState", "component:SoftwareAES", "build-software-aes-bindings.py", "component:ShengUfs", "build-sheng-source-storage.py --policy-dir scripts/policies/macos-27.3-26C5035r", "component:RamBlock", "build-fileset-release-reference.py --tree . --lto"]
 +
 +["os_overrides"."macos-27.3-26C5035r"."components"]
 +"include" = ["ArmDTPlatform", "ArmCpu", "XnuPrelink", "DarwinBoot", "GopFramebuffer", "AppleKeyStoreState", "SoftwareAES", "ShengUfs", "RamBlock"]
@@ -107,6 +107,25 @@ index 0000000..498f8a3
 +# CONFIG_XNU_NATIVE_ADRENO is not set
 +# The board's ZAP firmware, GMU votes and GPU SMMU windows are not imported yet, so the kernel
 +# must not reference Adreno740/AdrenoMetal. Software framebuffer carries the first boots.
+diff --git a/package/SourceStorage.cpp b/package/SourceStorage.cpp
+index 5d7a4dc..83e1851 100644
+--- a/package/SourceStorage.cpp
++++ b/package/SourceStorage.cpp
+@@ -168,3 +168,14 @@ extern "C" void native_source_storage_start(void)
+ 	printf("SourceStorage: UFS started through public IOStorageFamily interface\n");
+ 	start_data_disk(provider);
+ }
++
++// macOS 27's exit() reaches this from the droidvm parity patch through a ptrauth
++// stub, so the kernel link cannot leave it open; the authenticated pointer has no
++// zero default the way a plain weak import does. The board stays silent here: what
++// an exit did is captured by the boot log around the process teardown.
++extern "C" void native_exit_trace(int pid, const char *name, int status)
++{
++	(void)pid;
++	(void)name;
++	(void)status;
++}
 diff --git a/patches/xnu/series b/patches/xnu/series
 index 548bd1e..7a87d70 100644
 --- a/patches/xnu/series
