@@ -149,6 +149,10 @@ jobs:
           mkdir -p /tmp/report
           cp /tmp/seed-hint.log /tmp/report/ 2>/dev/null || true
           cp /tmp/kernel.log /tmp/report/ 2>/dev/null || true
+          # The LTO fileset reference keeps its own build log under the tree; the archive step
+          # only reports its path, so it has to be collected here.
+          cp -R "$OUT/tree/build/xnu/fileset-reference" /tmp/report/ 2>/dev/null || true
+          cp "$OUT/tree/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/"*.log /tmp/report/ 2>/dev/null || true
           [ -d "$OUT/kernel" ] && cp "$OUT/kernel"/*.json /tmp/report/ 2>/dev/null || true
           [ -f "$OUT/payload/payload.json" ] && cp "$OUT/payload/payload.json" /tmp/report/ || true
           [ -d "$OUT/logs" ] && cp -R "$OUT/logs" /tmp/report/ || true
