@@ -138,11 +138,12 @@ diff --git a/patches/xnu/series b/patches/xnu/series
 index 548bd1e..7a87d70 100644
 --- a/patches/xnu/series
 +++ b/patches/xnu/series
-@@ -4,3 +4,4 @@ vermeer-framebuffer-console.patch
+@@ -4,3 +4,5 @@ vermeer-framebuffer-console.patch
  vermeer-mountroot-diagnostic.patch
  vermeer-source-storage.patch
  vermeer-jetsam-thread-wake-guard.patch
 +vermeer-platform-sleep-hook.patch
++vermeer-pac-report.patch
 diff --git a/patches/xnu/vermeer-platform-sleep-hook.patch b/patches/xnu/vermeer-platform-sleep-hook.patch
 new file mode 100644
 index 0000000..72c2fbd
@@ -165,3 +166,36 @@ index 0000000..72c2fbd
 + __attribute__((noreturn))
 + void
 + ml_arm_sleep(void)
+diff --git a/patches/xnu/vermeer-pac-report.patch b/patches/xnu/vermeer-pac-report.patch
+new file mode 100644
+index 0000000..9b1c4a2
+--- /dev/null
++++ b/patches/xnu/vermeer-pac-report.patch
+@@ -0,0 +1,27 @@
++--- a/osfmk/arm64/sleh.c
+++++ b/osfmk/arm64/sleh.c
++@@ -2888,6 +2888,24 @@
++ 
++ 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
++ 
+++	/*
+++	 * vermeer: a photographed panic screen cannot resolve the register dump,
+++	 * and the unauthenticated target is what names the unbound pointer. Print
+++	 * the key, the faulting instruction and both code addresses as short lines.
+++	 */
+++	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
+++		arm_saved_state64_t *ss64 = saved_state64(state);
+++
+++		panic("PAC failure from kernel (k=%u insn=0x%08x)\n"
+++		    "x16=0x%llx x17=0x%llx\n"
+++		    "pc=0x%llx lr=0x%llx",
+++		    (unsigned int)(esr & 0x3ull), instr,
+++		    (unsigned long long)ss64->x[16],
+++		    (unsigned long long)ss64->x[17],
+++		    (unsigned long long)ss64->pc,
+++		    (unsigned long long)ss64->lr);
+++	}
+++
++ 	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
++ #define GENERIC_PAC_FAILURE_MSG_FMT "PAC failure from kernel with %s key"
++ #define AUTXX_MSG_FMT GENERIC_PAC_FAILURE_MSG_FMT " while authing %s"
