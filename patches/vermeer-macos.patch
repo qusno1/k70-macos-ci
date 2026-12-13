@@ -167,22 +167,21 @@ index 0000000..72c2fbd
 + void
 + ml_arm_sleep(void)
 diff --git a/patches/xnu/vermeer-source-storage.patch b/patches/xnu/vermeer-source-storage.patch
-index 5de1aec..0d33d6c 100644
+index 5de1aec..3a94c66 100644
 --- a/patches/xnu/vermeer-source-storage.patch
 +++ b/patches/xnu/vermeer-source-storage.patch
 @@ -1,6 +1,6 @@
  --- a/bsd/kern/bsd_init.c
  +++ b/bsd/kern/bsd_init.c
 -@@ -794,6 +794,25 @@
-+@@ -794,6 +794,118 @@
++@@ -794,6 +794,117 @@
   	/* Initialize the file systems. */
   	bsd_init_kprintf("calling vfsinit\n");
   	vfsinit();
-@@ -19,6 +19,99 @@
+@@ -19,6 +19,98 @@
  +	 * it, and native_source_storage_start() itself returns early unless
  +	 * native-source-storage=1 is on the command line.
  +	 */
-+
 ++	/*
 ++	 * vermeer: make the slots of our own vtables authenticate.
 ++	 *
@@ -222,7 +221,7 @@ index 5de1aec..0d33d6c 100644
 ++			slot = (volatile uint64_t *)(void *)(tables[t] + 16);
 ++			/*
 ++			 * A fixup pass converts a whole segment or none of it, so
-++			 * sample a few entries rather than trust the first one.
+++			 * sample several entries instead of trusting the first.
 ++			 */
 ++			for (k = 2; k < 10; k++) {
 ++				uint64_t w = slot[k];
