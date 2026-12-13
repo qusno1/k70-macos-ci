@@ -81,3 +81,27 @@ Actions → `macOS 27 build (Redmi K70 vermeer)` → Run workflow，参数保持
 2. `build userdata --os macos-27`（`udif.py` + `lzfse` 解 IPSW）
 3. `build payload`（用 CI 产出的 `data.dbr`）+ `bootimg`，控制在 193 MiB
 4. `fastboot boot` 首启，按 `vc-text=1` 看内核走到哪一步
+
+---
+
+## 五、运行记录（2026-12-13，第 1–9 次）
+
+| # | 结果 | 卡点 | 处理 |
+|---|---|---|---|
+| 1 | 38 s 失败 | `--os macos-27: expected one of ipados-…` | core 钉在 `95ad781`，早于 macOS profile；改钉 `7b123793` |
+| 2 | 2 m 50 s | `unixnu: ipsw not found on PATH` | OS 成员是 AEA 加密的 `141-22233-021.dmg.aea`，brew 加 `blacktop/tap/ipsw` |
+| 3 | 3 m 27 s | `KeyError: 'trust_components'` | `[payload.runtime]` 补 `trust_components`，`[payload.adt]` 补 `packed_data_ramdisk`/`persistent_data` |
+| 4 | 12 m | 内核 bootstrap 链接失败（预期）后 `archive-12` 参考构建 exit 2 | 是 LTO 参考构建，不是基线失败 |
+| 5 | 同 4 | 同上 | 加收集 `fileset-reference` 日志 |
+| 6 | 14 m | 参考构建通过，主链接只差 `_native_exit_trace` | 设备 XNU 补丁补 `arm64_platform_sleep_hook` 定义（ArmCpu 里是 weak_import 但 arm64e 取址不能留空） |
+| 7 | 17 m | payload：`/opt/homebrew/opt/llvm/bin/ld.lld` 不存在 | LLVM 23 keg 不再带 `ld.lld`，装 `lld` 公式并建软链；同时备好 Mu-Silicium Font.h |
+| 8 | 19 m | 内核链接通过、prelink 产出 `kernel.macho`，payload 里 panic screen `0xa37` 超出 `0xa30` 洞 | 只在 macOS 覆盖里 `panic_screen = false`，原因写进 board.toml |
+| 9 | **11 m 40 s 成功** | — | 产出 `vermeer-macos-out`（kernel/ runtime/ payload/） |
+
+第 9 次运行：https://github.com/qusno1/k70-macos-ci/actions/runs/49042287539 （run id 49042287539，commit `25cd881`）。
+
+产物核对（本地解压 `D:\macos27\ci-out\out-1`）：
+
+- `kernel/kernel.macho` 136 MB，MH_FILESET，candidate sha256 `a005c217…4fd03`，60 个 kext 闭包，`mapping_complete=true`、`loadable=false`（未上机）
+- `payload/payload.img` 224 MiB，`payload_sha256 fdd76806…1cc46`，ADT `cf8e8528…b0091`，Data seed `badfcd38…be581`
+- `runtime/data.dbr` 22.4 MB（200 GiB 稀疏 Data 模板）
