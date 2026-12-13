@@ -56,9 +56,10 @@ index ba43556..6e00207 100644
 +"persistent_data" = true
 +# T6050, the chip of Mac17,11 (profile chip_id 24656).
 +"chip_id" = "6050"
-+# The DTS declares one contiguous 2 GiB range (0x80000000), so the bootstrap window must fit
-+# inside it. Raise this only together with a wider memory node that still describes one range.
-+"owned_memory_size" = "0x10000000"
++# 1 GiB, the largest window still built for 4 KiB pages: arm_init switches to 16 KiB above it.
++# The memory node now declares the 6 GiB range at 0x8c0000000 that holds both this window and
++# the kernel image, because no run of this size exists below 4 GiB. Do not raise without it.
++"owned_memory_size" = "0x40000000"
 +
 +["os_overrides"."macos-27.3-26C5035r"."payload"."runtime"]
 +"tool" = "scripts/build-boot-runtime.py"
