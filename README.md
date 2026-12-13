@@ -105,3 +105,23 @@ Actions → `macOS 27 build (Redmi K70 vermeer)` → Run workflow，参数保持
 - `kernel/kernel.macho` 136 MB，MH_FILESET，candidate sha256 `a005c217…4fd03`，60 个 kext 闭包，`mapping_complete=true`、`loadable=false`（未上机）
 - `payload/payload.img` 224 MiB，`payload_sha256 fdd76806…1cc46`，ADT `cf8e8528…b0091`，Data seed `badfcd38…be581`
 - `runtime/data.dbr` 22.4 MB（200 GiB 稀疏 Data 模板）
+
+---
+
+## 六、固件与启动镜像（同日晚）
+
+固件走独立工作流 `vermeer-firmware.yml`（不需要 IPSW），第二次运行成功：
+
+- 运行：https://github.com/qusno1/k70-macos-ci/actions/runs/49044388359 （commit `8cd0c9c`）
+- 第一次失败在 BaseTools：`BrotliCompress.c: './brotli/c/common/constants.h' file not found` —— 嵌套子模块没初始化，改 `git submodule update --init --depth 1 --recursive` 并补装 `acpica`
+- 产物 `SILICIUM_UEFI.fd` 正好 `0x300000`（3145728 字节），sha256 `98f58fedec198c8805a0945a4e23065746303381251e92075ef938f247ca61a7`
+
+`boot.img` 在本地 WSL 打包（`unixnu bootimg --os macos-27`，`ramdisk_compression = "uefi-chunks"`）：
+
+- 体积 55455744 字节（52.9 MiB），远低于板级上限 193 MiB；`uefi-chunks` 把 224 MiB 的 payload 压到 53.6 MB
+- `ANDROID!` v0，page 4096，kernel `0x8000` / ramdisk `0x1000000` / tags `0x1e00000`，全 0 偏移无越界
+- kernel 段 = BootShim（192 B）+ FD（0x300000，sha256 与 CI 产物一致）+ vermeer.dtb（808716 B，`d00dfeed`），整体 gzip 后 1841668 字节
+- ramdisk 段头 `UNXNFAT1`，解码后 234881024 字节（`payload.json` 的 `payload_bytes` 对得上）
+- sha256 `0172edc9e3ce76197b2cd91f30cff917db5c40cb195d54dcbc74a21979620d65`，`hardware_tested: false`
+
+本地补的一步：`uefi-chunks` 编码要 EDK2 的 `TianoCompress`，CI 那个是 macOS arm64 二进制，WSL 用不了 —— 稀疏克隆 `microsoft/mu_basecore` 的 `BaseTools/Source/C` + `MdePkg/Include`（缺后者会报 `ProcessorBind.h: No such file`）后 `make -C BaseTools/Source/C/TianoCompress`，把产物目录加进 PATH 即可。
