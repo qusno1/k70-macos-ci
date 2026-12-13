@@ -52,7 +52,7 @@ jobs:
         # before any stage starts and fails fast if they disagree.
         run: |
           set -euo pipefail
-          brew install cmake ninja llvm@22 lld@22
+          brew install cmake ninja llvm@22 lld@22 acpica
           toolchain="$GITHUB_WORKSPACE/k70/edk2-llvm22"
           mkdir -p "$toolchain"
           for name in clang llvm-lib llvm-rc; do
@@ -96,10 +96,11 @@ jobs:
           git clone --filter=blob:none --branch "${{ inputs.uefi_ref }}" https://github.com/qusno1/uefi-vermeer
           cd uefi-vermeer
           git log --oneline -1
-          git submodule update --init --depth 1 -- Mu_Basecore
-          git submodule update --init --depth 1 -- Common/Mu Common/Mu_OEM_Sample Silicium-ACPI \
+          git submodule update --init --depth 1 --recursive -- Mu_Basecore
+          git submodule update --init --depth 1 --recursive -- Common/Mu Common/Mu_OEM_Sample Silicium-ACPI \
             Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
           ls Mu_Basecore/MdePkg/MdePkg.dec
+          ls Mu_Basecore/BaseTools/Source/C/BrotliCompress/brotli/c/common/constants.h
           ls Common/Mu
           ls Silicium-ACPI | head
 
