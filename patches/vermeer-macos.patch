@@ -168,37 +168,44 @@ index 0000000..72c2fbd
 + ml_arm_sleep(void)
 diff --git a/patches/xnu/vermeer-pac-report.patch b/patches/xnu/vermeer-pac-report.patch
 new file mode 100644
-index 0000000..3f8e1c7
+index 0000000..7ab3e21
 --- /dev/null
 +++ b/patches/xnu/vermeer-pac-report.patch
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,39 @@
 +--- a/osfmk/arm64/sleh.c
 ++++ b/osfmk/arm64/sleh.c
-+@@ -2888,6 +2888,29 @@
++@@ -2888,6 +2888,36 @@
 + 
 + 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
 + 
 ++	/*
-++	 * vermeer: one short value per line. A photographed console loses a long
-++	 * line to blur and glyph doubling; eight hex digits survive both, and the
-++	 * text window (w=) says at once whether the branch belongs to the main
-++	 * kernel (fffffff0) or to a prelinked kext (fffffe00).
+++	 * vermeer: the branch target (x8) and the slot it came from (x16) decide the
+++	 * repair. A stored value with the top bit set is still an unapplied chained
+++	 * fixup word; a signed pointer with a different address is a stale signature.
 ++	 */
 ++	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
 ++		arm_saved_state64_t *ss64 = saved_state64(state);
+++		uint64_t slotv = 0;
+++		if ((ss64->x[16] >> 48) == 0xffff && (ss64->x[16] & 7) == 0) {
+++			slotv = *(volatile uint64_t *)(uintptr_t)ss64->x[16];
+++		}
 ++
 ++		panic("PAC k=%u\n"
 ++		    "w=%08x\n"
 ++		    "ins=%08x\n"
 ++		    "pc=%08x\n"
-++		    "lr=%08x\n"
-++		    "x16=%08x",
+++		    "x8=%08x\n"
+++		    "x8h=%08x\n"
+++		    "sl=%08x\n"
+++		    "slh=%08x",
 ++		    (unsigned int)(esr & 0x3ull),
 ++		    (unsigned int)((unsigned long long)ss64->pc >> 32),
 ++		    instr,
 ++		    (unsigned int)(unsigned long long)ss64->pc,
-++		    (unsigned int)(unsigned long long)ss64->lr,
-++		    (unsigned int)(unsigned long long)ss64->x[16]);
+++		    (unsigned int)(unsigned long long)ss64->x[8],
+++		    (unsigned int)((unsigned long long)ss64->x[8] >> 32),
+++		    (unsigned int)slotv,
+++		    (unsigned int)(slotv >> 32));
 ++	}
 ++
 + 	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
