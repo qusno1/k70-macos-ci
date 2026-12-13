@@ -166,6 +166,118 @@ index 0000000..72c2fbd
 + __attribute__((noreturn))
 + void
 + ml_arm_sleep(void)
+diff --git a/patches/xnu/vermeer-source-storage.patch b/patches/xnu/vermeer-source-storage.patch
+index 5de1aec..0d33d6c 100644
+--- a/patches/xnu/vermeer-source-storage.patch
++++ b/patches/xnu/vermeer-source-storage.patch
+@@ -1,6 +1,6 @@
+ --- a/bsd/kern/bsd_init.c
+ +++ b/bsd/kern/bsd_init.c
+-@@ -794,6 +794,25 @@
++@@ -794,6 +794,118 @@
+  	/* Initialize the file systems. */
+  	bsd_init_kprintf("calling vfsinit\n");
+  	vfsinit();
+@@ -19,6 +19,99 @@
+ +	 * it, and native_source_storage_start() itself returns early unless
+ +	 * native-source-storage=1 is on the command line.
+ +	 */
++
+++	/*
+++	 * vermeer: make the slots of our own vtables authenticate.
+++	 *
+++	 * NativeUfs, NativeUfsBlock and NativeRamBlock (and their metaclasses) are
+++	 * built outside the kernel's toolchain. Their slots reach __DATA_CONST as
+++	 * chained-fixup words, so the IA signature a caller's blraa expects has to
+++	 * be computed for the address the slot finally lives at. Do it here:
+++	 * __DATA_CONST is still writable, nothing has dispatched into these classes
+++	 * yet, and every later caller can authenticate normally. Without this the
+++	 * first cross-kext virtual call dies in handle_pac_fail.
+++	 */
+++	{
+++		extern char __ZTV9NativeUfs[] __attribute__((weak_import));
+++		extern char __ZTVN9NativeUfs9MetaClassE[] __attribute__((weak_import));
+++		extern char __ZTV14NativeUfsBlock[] __attribute__((weak_import));
+++		extern char __ZTVN14NativeUfsBlock9MetaClassE[] __attribute__((weak_import));
+++		extern char __ZTV14NativeRamBlock[] __attribute__((weak_import));
+++		extern char __ZTVN14NativeRamBlock9MetaClassE[] __attribute__((weak_import));
+++		char *const tables[] = {
+++			__ZTV9NativeUfs,
+++			__ZTVN9NativeUfs9MetaClassE,
+++			__ZTV14NativeUfsBlock,
+++			__ZTVN14NativeUfsBlock9MetaClassE,
+++			__ZTV14NativeRamBlock,
+++			__ZTVN14NativeRamBlock9MetaClassE,
+++		};
+++		unsigned int t;
+++
+++		for (t = 0; t < sizeof(tables) / sizeof(tables[0]); t++) {
+++			volatile uint64_t *slot;
+++			int chained = 0;
+++			int n, k;
+++
+++			if (tables[t] == NULL) {
+++				continue;
+++			}
+++			slot = (volatile uint64_t *)(void *)(tables[t] + 16);
+++			/*
+++			 * A fixup pass converts a whole segment or none of it, so
+++			 * sample a few entries rather than trust the first one.
+++			 */
+++			for (k = 2; k < 10; k++) {
+++				uint64_t w = slot[k];
+++				uint64_t v;
+++
+++				if ((w >> 63) == 0 || ((w >> 30) & 3) != 0) {
+++					continue;
+++				}
+++				v = (w & 0x3fffffffull) + 0xfffffff007004000ull;
+++				if (v >= 0xfffffff000000000ull &&
+++				    v < 0xfffffff010000000ull) {
+++					chained++;
+++				}
+++			}
+++			chained = (chained >= 3);
+++
+++			for (n = 0; n < 512; n++) {
+++				uint64_t w = slot[n];
+++				uint64_t target;
+++
+++				if (w == 0) {
+++					continue;
+++				}
+++				if (chained) {
+++					if (((w >> 30) & 3) != 0) {
+++						continue;
+++					}
+++					target = (w & 0x3fffffffull) +
+++					    0xfffffff007004000ull;
+++				} else {
+++					target = w & 0x0000ffffffffffffull;
+++					if ((target & 0x0000800000000000ull) != 0) {
+++						target |= 0xffff000000000000ull;
+++					}
+++				}
+++				if (target < 0xfffffff000000000ull ||
+++				    target >= 0xfffffff010000000ull) {
+++					break;
+++				}
+++				__asm__ __volatile__(
+++					"mov x16, %0\n\t"
+++					"mov x17, %1\n\t"
+++					"pacia x16, x17\n\t"
+++					"mov %0, x16"
+++					: "+r" (target)
+++					: "r" ((uint64_t)(uintptr_t)&slot[n])
+++					: "x16", "x17");
+++				slot[n] = target;
+++			}
+++		}
+++	}
+++
+ +	extern void native_source_storage_start(void) __attribute__((weak_import));
+ +	if (&native_source_storage_start) {
+ +		native_source_storage_start();
 diff --git a/patches/xnu/vermeer-pac-report.patch b/patches/xnu/vermeer-pac-report.patch
 new file mode 100644
 index 0000000..7ab3e21
