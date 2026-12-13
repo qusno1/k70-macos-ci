@@ -171,24 +171,26 @@ new file mode 100644
 index 0000000..9b1c4a2
 --- /dev/null
 +++ b/patches/xnu/vermeer-pac-report.patch
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,29 @@
 +--- a/osfmk/arm64/sleh.c
 ++++ b/osfmk/arm64/sleh.c
-+@@ -2888,6 +2888,24 @@
++@@ -2888,6 +2888,26 @@
 + 
 + 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
 + 
 ++	/*
-++	 * vermeer: a photographed panic screen cannot resolve the register dump,
-++	 * and the unauthenticated target is what names the unbound pointer. Print
-++	 * the key, the faulting instruction and both code addresses as short lines.
+++	 * vermeer: one value per line. A photographed screen loses a long line to
+++	 * motion blur, while a short one stays resolvable; the branch target and
+++	 * the two code addresses are what identify the unbound pointer.
 ++	 */
 ++	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
 ++		arm_saved_state64_t *ss64 = saved_state64(state);
 ++
-++		panic("PAC failure from kernel (k=%u insn=0x%08x)\n"
-++		    "x16=0x%llx x17=0x%llx\n"
-++		    "pc=0x%llx lr=0x%llx",
+++		panic("PAC failure, k=%u insn=%08x\n"
+++		    "x16=%llx\n"
+++		    "x17=%llx\n"
+++		    "pc=%llx\n"
+++		    "lr=%llx",
 ++		    (unsigned int)(esr & 0x3ull), instr,
 ++		    (unsigned long long)ss64->x[16],
 ++		    (unsigned long long)ss64->x[17],
