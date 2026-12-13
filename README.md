@@ -125,3 +125,19 @@ Actions → `macOS 27 build (Redmi K70 vermeer)` → Run workflow，参数保持
 - sha256 `0172edc9e3ce76197b2cd91f30cff917db5c40cb195d54dcbc74a21979620d65`，`hardware_tested: false`
 
 本地补的一步：`uefi-chunks` 编码要 EDK2 的 `TianoCompress`，CI 那个是 macOS arm64 二进制，WSL 用不了 —— 稀疏克隆 `microsoft/mu_basecore` 的 `BaseTools/Source/C` + `MdePkg/Include`（缺后者会报 `ProcessorBind.h: No such file`）后 `make -C BaseTools/Source/C/TianoCompress`，把产物目录加进 PATH 即可。
+
+---
+
+## 七、首次上机（2026-12-13，vermeer 实机）
+
+`fastboot boot boot.img` 后固件与内核都起来了，XNU 一路跑到根卷发布才停：
+
+- 走过了：kext 加载、`AMFI`（developer mode forced enabled）、`AppleMobileFileIntegrity`、Sandbox、`MIC Framework`、`CoreAnalyticsHub`（`:150` / `:229` 两行都打印）、`apfs_module_start:3369: load: com.apple.filesystems.apfs, v3288.60.7`、`kdp_register_subsystem_strings`（8 条 / 7 条两组）
+- 卡在：`NativeVFS: root preparation failed phase=1 window=0: nothing published`，随后
+  `panic(cpu 0 caller 0xfffffff...): SourceStorage: UFS start failed (root stage 3);`
+  紧接 `UFS 0x0077 FAILURE: root window preparation failed`
+- 结论：**不是内核/固件缺陷，是存储布局还没做**。`vermeer-root-partition=unixnu` 会在 userdata 的嵌套 GPT 里按名字找 `unixnu` 根分区，而 `build userdata` 这一步还没跑，机器上没有任何带该分区的卷，所以根窗口准备失败、`IOFindBSDRoot` 等不到发布。
+- 附带现象：panic 之后屏幕文字出现横向重影。控制台滚屏后用错了行跨度（`(FB_WIDTH - FONT_WIDTH*FontScale)*FB_BPP` 之类的 stride 问题）会把每个字形画两遍，属于渲染问题，不影响上面这几行的判读。
+
+下一步要产出的就是 userdata 嵌套镜像（16.4 GiB `unixnu` 根 + 200 GiB Data + 日志保留区），需要 macOS 27 的 10.8 GB IPSW 先解出根卷 —— 本地 WSL 的网速是已知瓶颈。
+
