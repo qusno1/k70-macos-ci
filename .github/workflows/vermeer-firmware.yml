@@ -1,0 +1,151 @@
+name: vermeer UEFI firmware (Redmi K70)
+
+# Builds the board firmware volume (SILICIUM_UEFI.fd) from the Mu-Silicium
+# checkout: the official uefi-sheng tree plus this board's vermeerPkg. The
+# checkout is qusno1/uefi-vermeer, a fork of UniXNU/uefi-sheng whose only board
+# additions are Platforms/Xiaomi/vermeerPkg and Resources/Configs/vermeer.toml.
+# The macOS-only kernel half stays in macos-vermeer.yml; this job needs no IPSW.
+
+on:
+  workflow_dispatch:
+    inputs:
+      core_ref:
+        description: UniXNU core commit (empty = main)
+        default: "7b1237932be1c66c85b39ddb702e1473deb1cc3b"
+      uefi_ref:
+        description: uefi-vermeer ref
+        default: "vermeer"
+
+env:
+  DEV: vermeer
+
+jobs:
+  firmware:
+    runs-on: macos-26
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Disk and tool check
+        run: |
+          df -h /
+          sw_vers
+          python3 --version
+          make --version | head -1
+
+      - name: Free disk space
+        run: |
+          for a in /Applications/Xcode_*.app; do
+            [ -e "$a" ] || continue
+            case "$(basename "$a")" in
+              Xcode_26*) echo "keep $a" ;;
+              *) echo "remove $a"; sudo rm -rf "$a" ;;
+            esac
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* 2>/dev/null || true
+          df -h /
+
+      - name: Install the COFF toolchain
+        # EDK II CLANGPDB wants one directory with clang, lld-link, llvm-lib and
+        # llvm-rc from the same toolchain. The sheng lab builds with 22.1.8, so
+        # pin the 22 kegs; the version check in unixnu's validate_clang_bin runs
+        # before any stage starts and fails fast if they disagree.
+        run: |
+          set -euo pipefail
+          brew install cmake ninja llvm@22 lld@22
+          toolchain="$GITHUB_WORKSPACE/k70/edk2-llvm22"
+          mkdir -p "$toolchain"
+          for name in clang llvm-lib llvm-rc; do
+            ln -sf "$(brew --prefix llvm@22)/bin/$name" "$toolchain/$name"
+          done
+          ln -sf "$(brew --prefix lld@22)/bin/lld-link" "$toolchain/lld-link"
+          ls -l "$toolchain"
+          "$toolchain/clang" --version | head -1
+          "$toolchain/lld-link" --version
+
+      - name: Clone UniXNU core
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/k70"
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --filter=blob:none https://github.com/UniXNU/UniXNU
+          cd UniXNU
+          if [ -n "${{ inputs.core_ref }}" ]; then
+            git fetch --depth 1 origin "${{ inputs.core_ref }}"
+            git checkout --detach FETCH_HEAD
+          fi
+          git log --oneline -1
+
+      - name: Clone the device repository and apply the macOS patch
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --filter=blob:none https://github.com/qusno1/UniXNU-vermeer device-vermeer
+          cd device-vermeer
+          git apply --verbose "$GITHUB_WORKSPACE/patches/vermeer-macos.patch"
+          git --no-pager diff --stat
+
+      - name: Clone the firmware checkout and its submodules
+        # Mu_Basecore is not in board.toml [firmware] submodules (the driver is
+        # told where edk2 lives with --edk2), so it is initialized here with the
+        # four the board does list. Binaries is a vendor blob tree the package
+        # does not use with VERMEER_VENDOR_HW = 0.
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70"
+          git clone --filter=blob:none --branch "${{ inputs.uefi_ref }}" https://github.com/qusno1/uefi-vermeer
+          cd uefi-vermeer
+          git log --oneline -1
+          git submodule update --init --depth 1 -- Mu_Basecore
+          git submodule update --init --depth 1 -- Common/Mu Common/Mu_OEM_Sample Silicium-ACPI \
+            Silicon/Silicium/OpensslPkg/Library/OpensslLib/openssl
+          ls Mu_Basecore/MdePkg/MdePkg.dec
+          ls Common/Mu
+          ls Silicium-ACPI | head
+
+      - name: Resolve configuration
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70/UniXNU"
+          ./unixnu defconfig vermeer_macos_defconfig --os macos-27 -D ../device-vermeer
+          ./unixnu status --os macos-27 | tail -20
+
+      - name: Build the firmware volume
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/k70/UniXNU"
+          OUT=out/vermeer/macos-27.3-26C5035r/vermeer_macos
+          ./unixnu build firmware --os macos-27 \
+            --uefi ../uefi-vermeer \
+            --edk2 ../uefi-vermeer/Mu_Basecore \
+            --clang-bin "$GITHUB_WORKSPACE/k70/edk2-llvm22" 2>&1 | tee /tmp/firmware.log
+          ls -l "$OUT"/../*/Build/vermeerPkg/*/FV/ 2>/dev/null || true
+          find "$GITHUB_WORKSPACE/k70/uefi-vermeer/Build" -name 'SILICIUM_UEFI.fd' -exec ls -l {} \;
+
+      - name: Collect evidence
+        if: always()
+        run: |
+          mkdir -p /tmp/report
+          cp /tmp/firmware.log /tmp/report/ 2>/dev/null || true
+          OUT="$GITHUB_WORKSPACE/k70/UniXNU/out/vermeer/macos-27.3-26C5035r/vermeer_macos"
+          [ -d "$OUT/logs" ] && cp -R "$OUT/logs" /tmp/report/ || true
+          [ -d "$OUT/build/vermeer" ] && cp -R "$OUT/build/vermeer" /tmp/report/ || true
+          find "$GITHUB_WORKSPACE/k70/uefi-vermeer/Build" -maxdepth 4 -type d 2>/dev/null | head -20
+          df -h /
+
+      - name: Upload build report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vermeer-firmware-report
+          path: /tmp/report
+          if-no-files-found: warn
+
+      - name: Upload the firmware volume
+        uses: actions/upload-artifact@v4
+        with:
+          name: vermeer-firmware-fd
+          path: |
+            k70/uefi-vermeer/Build/vermeerPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd
+            k70/uefi-vermeer/Build/vermeerPkg/DEBUG_CLANGPDB/FV/SILICIUM_UEFI.fd.map
+          if-no-files-found: error
