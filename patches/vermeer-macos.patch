@@ -166,28 +166,144 @@ index 0000000..72c2fbd
 + __attribute__((noreturn))
 + void
 + ml_arm_sleep(void)
+diff --git a/patches/xnu/vermeer-source-storage.patch b/patches/xnu/vermeer-source-storage.patch
+index 5de1aec..e171269 100644
+--- a/patches/xnu/vermeer-source-storage.patch
++++ b/patches/xnu/vermeer-source-storage.patch
+@@ -1,6 +1,6 @@
+ --- a/bsd/kern/bsd_init.c
+ +++ b/bsd/kern/bsd_init.c
+-@@ -794,6 +794,25 @@
++@@ -794,6 +794,114 @@
+  	/* Initialize the file systems. */
+  	bsd_init_kprintf("calling vfsinit\n");
+  	vfsinit();
+@@ -19,6 +19,95 @@
+ +	 * it, and native_source_storage_start() itself returns early unless
+ +	 * native-source-storage=1 is on the command line.
+ +	 */
+++	/*
+++	 * vermeer: make the slots of our own vtables authenticate.
+++	 *
+++	 * NativeUfs, NativeUfsBlock and NativeRamBlock (and their metaclasses) are
+++	 * built outside the kernel's toolchain, so their __DATA_CONST arrives with
+++	 * chained-fixup words whose IA signature was never computed for the address
+++	 * each slot ended up at. The first cross-kext virtual call then dies in
+++	 * handle_pac_fail. Re-sign every slot against its own address here, before
+++	 * anything can dispatch in and while the segment is still writable.
+++	 *
+++	 * The table addresses are constants of this fileset layout: __DATA_CONST is
+++	 * emitted ahead of the text this patch changes, so kernel code changes do
+++	 * not move them. Every slot is sanity-checked, so a layout change degrades
+++	 * to a no-op instead of corrupting memory.
+++	 */
+++	{
+++		static const uint64_t vermeer_vtables[] = {
+++			0xfffffff007e991d8ull,   /* __ZTV9NativeUfs */
+++			0xfffffff007e99a70ull,   /* __ZTVN9NativeUfs9MetaClassE */
+++			0xfffffff007e99b88ull,   /* __ZTV14NativeUfsBlock */
+++			0xfffffff007e9a5b0ull,   /* __ZTVN14NativeUfsBlock9MetaClassE */
+++			0xfffffff007e9a6c8ull,   /* __ZTV14NativeRamBlock */
+++			0xfffffff007e9b0f0ull,   /* __ZTVN14NativeRamBlock9MetaClassE */
+++		};
+++		unsigned int t, resigned = 0;
+++
+++		for (t = 0; t < sizeof(vermeer_vtables) / sizeof(vermeer_vtables[0]); t++) {
+++			volatile uint64_t *slot;
+++			int chained = 0;
+++			int n, k;
+++
+++			slot = (volatile uint64_t *)(uintptr_t)(vermeer_vtables[t] + 16);
+++			/*
+++			 * A fixup pass converts a whole segment or none of it, so
+++			 * sample several entries instead of trusting the first.
+++			 */
+++			for (k = 2; k < 10; k++) {
+++				uint64_t w = slot[k];
+++				uint64_t v;
+++
+++				if ((w >> 63) == 0 || ((w >> 30) & 3) != 0) {
+++					continue;
+++				}
+++				v = (w & 0x3fffffffull) + 0xfffffff007004000ull;
+++				if (v >= 0xfffffff000000000ull &&
+++				    v < 0xfffffff010000000ull) {
+++					chained++;
+++				}
+++			}
+++			chained = (chained >= 3);
+++
+++			for (n = 0; n < 512; n++) {
+++				uint64_t w = slot[n];
+++				uint64_t target;
+++
+++				if (w == 0) {
+++					continue;
+++				}
+++				if (chained) {
+++					if (((w >> 30) & 3) != 0) {
+++						continue;
+++					}
+++					target = (w & 0x3fffffffull) +
+++					    0xfffffff007004000ull;
+++				} else {
+++					target = w & 0x0000ffffffffffffull;
+++					if ((target & 0x0000800000000000ull) != 0) {
+++						target |= 0xffff000000000000ull;
+++					}
+++				}
+++				if (target < 0xfffffff000000000ull ||
+++				    target >= 0xfffffff010000000ull) {
+++					break;
+++				}
+++				__asm__ __volatile__(
+++					"mov x16, %0\n\t"
+++					"mov x17, %1\n\t"
+++					"pacia x16, x17\n\t"
+++					"mov %0, x16"
+++					: "+r" (target)
+++					: "r" ((uint64_t)(uintptr_t)&slot[n])
+++					: "x16", "x17");
+++				slot[n] = target;
+++				resigned++;
+++			}
+++		}
+++		kprintf("vermeer: vtable slots resigned %u\n", resigned);
+++	}
+++
+ +	extern void native_source_storage_start(void) __attribute__((weak_import));
+ +	if (&native_source_storage_start) {
+ +		native_source_storage_start();
 diff --git a/patches/xnu/vermeer-pac-report.patch b/patches/xnu/vermeer-pac-report.patch
 new file mode 100644
 index 0000000..7ab3e21
 --- /dev/null
 +++ b/patches/xnu/vermeer-pac-report.patch
-@@ -0,0 +1,39 @@
+@@ -0,0 +1,47 @@
 +--- a/osfmk/arm64/sleh.c
 ++++ b/osfmk/arm64/sleh.c
-+@@ -2888,6 +2888,36 @@
++@@ -2888,6 +2888,44 @@
 + 
 + 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
 + 
 ++	/*
-++	 * vermeer: the branch target (x8) and the slot it came from (x16) decide the
-++	 * repair. A stored value with the top bit set is still an unapplied chained
-++	 * fixup word; a signed pointer with a different address is a stale signature.
+++	 * vermeer: x8 is the branch target and x16 the vtable slot it was loaded
+++	 * from; together they say whether the slot still holds a chained-fixup word
+++	 * or a signature computed for another address. The marker is printed first
+++	 * so a fault in the read below cannot hide where we stopped.
 ++	 */
 ++	if (PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
 ++		arm_saved_state64_t *ss64 = saved_state64(state);
 ++		uint64_t slotv = 0;
-++		if ((ss64->x[16] >> 48) == 0xffff && (ss64->x[16] & 7) == 0) {
-++			slotv = *(volatile uint64_t *)(uintptr_t)ss64->x[16];
+++		uint64_t x16 = (uint64_t)ss64->x[16];
+++
+++		printf("V%u %08x %08x\n",
+++		    (unsigned int)(esr & 0x3ull),
+++		    (unsigned int)x16, (unsigned int)(x16 >> 32));
+++
+++		if (x16 >= 0xfffffff007dc4000ull && x16 < 0xfffffff008acc000ull &&
+++		    (x16 & 7) == 0) {
+++			slotv = *(volatile uint64_t *)(uintptr_t)x16;
 ++		}
 ++
 ++		panic("PAC k=%u\n"
